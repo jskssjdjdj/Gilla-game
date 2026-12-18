@@ -1,0 +1,306 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gilla Physics Sandbox</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;
+ background:radial-gradient(circle at top,#542020,#100909 75%);
+ color:white;
+ font-family:Arial,sans-serif;
+ text-align:center;
+ overflow:hidden;
+}
+h1{margin:12px 0 4px;color:#ff7777}
+p{margin:5px;font-size:13px;color:#ddd}
+canvas{
+ display:block;
+ width:100%;
+ height:65vh;
+ touch-action:none;
+}
+.controls{
+ display:flex;
+ flex-wrap:wrap;
+ justify-content:center;
+ gap:9px;
+ padding:8px;
+}
+button{
+ background:#9d2929;
+ color:white;
+ border:1px solid #ff7777;
+ border-radius:9px;
+ padding:11px 15px;
+ font-weight:bold;
+}
+button.active{background:#e65b5b}
+label{font-size:12px;color:#ddd}
+input{width:100px}
+</style>
+</head>
+<body>
+<h1>GILLA PHYSICS SANDBOX</h1>
+<p>Drag Gilla around and see what happens</p>
+
+<canvas id="game"></canvas>
+
+<div class="controls">
+ <button id="punch">Punch Mode</button>
+ <button id="string">String Mode</button>
+ <button id="reset">Reset Gilla</button>
+</div>
+<div class="controls">
+ <label>Stretch<br><input id="stretch" type="range" min="1" max="5" value="2"></label>
+ <label>Elasticity<br><input id="elastic" type="range" min="0" max="100" value="65"></label>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+
+let W,H,scale=1;
+function resize(){
+ const r=canvas.getBoundingClientRect();
+ scale=devicePixelRatio||1;
+ canvas.width=r.width*scale;
+ canvas.height=r.height*scale;
+ W=r.width;H=r.height;
+ ctx.setTransform(scale,0,0,scale,0,0);
+}
+window.addEventListener("resize",resize);
+resize();
+
+let parts=[];
+let dragging=null;
+let punchMode=false;
+let stringMode=false;
+let rope=null;
+let last=null;
+let audio;
+
+function makePart(name,x,y,r,color){
+ return {name,x,y,ox:x,oy:y,vx:0,vy:0,r,color};
+}
+
+function reset(){
+ const x=W/2,y=H/2;
+ parts=[
+  makePart("head",x,y-105,38,"#2877db"),
+  makePart("body",x,y-30,55,"#2877db"),
+  makePart("left arm",x-75,y-30,22,"#2877db"),
+  makePart("right arm",x+75,y-30,22,"#2877db"),
+  makePart("left hand",x-105,y+20,17,"#2877db"),
+  makePart("right hand",x+105,y+20,17,"#2877db"),
+  makePart("left leg",x-30,y+75,23,"#2877db"),
+  makePart("right leg",x+30,y+75,23,"#2877db")
+ ];
+ rope=null;
+}
+reset();
+
+function sound(freq=180){
+ try{
+  audio ||= new (window.AudioContext||window.webkitAudioContext)();
+  const osc=audio.createOscillator();
+  const gain=audio.createGain();
+  osc.frequency.value=freq;
+  gain.gain.setValueAtTime(.12,audio.currentTime);
+  gain.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.15);
+  osc.connect(gain);
+  gain.connect(audio.destination);
+  osc.start();
+  osc.stop(audio.currentTime+.15);
+ }catch(e){}
+}
+
+function link(a,b,width=17){
+ ctx.beginPath();
+ ctx.moveTo(a.x,a.y);
+ ctx.lineTo(b.x,b.y);
+ ctx.lineWidth=width;
+ ctx.lineCap="round";
+ ctx.strokeStyle="#1755a5";
+ ctx.stroke();
+}
+
+function drawPart(p){
+ ctx.save();
+ ctx.translate(p.x,p.y);
+ ctx.fillStyle=p.color;
+ ctx.beginPath();
+ ctx.arc(0,0,p.r,0,Math.PI*2);
+ ctx.fill();
+ ctx.strokeStyle="#103b77";
+ ctx.lineWidth=4;
+ ctx.stroke();
+
+ if(p.name==="body"){
+  ctx.fillStyle="#777";
+  ctx.beginPath();
+  ctx.ellipse(0,4,30,37,0,0,Math.PI*2);
+  ctx.fill();
+ }
+ if(p.name==="head"){
+  ctx.fillStyle="#151515";
+  ctx.beginPath();
+  ctx.ellipse(0,9,25,18,0,0,Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle="white";
+  ctx.beginPath();
+  ctx.arc(-13,-9,5,0,Math.PI*2);
+  ctx.arc(13,-9,5,0,Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle="black";
+  ctx.beginPath();
+  ctx.arc(-13,-9,2,0,Math.PI*2);
+  ctx.arc(13,-9,2,0,Math.PI*2);
+  ctx.fill();
+ }
+ ctx.restore();
+}
+
+function draw(){
+ ctx.clearRect(0,0,W,H);
+
+ // Connect the body
+ const get=n=>parts.find(p=>p.name===n);
+ const body=get("body");
+ if(body){
+  ["head","left arm","right arm","left leg","right leg"].forEach(n=>{
+   const p=get(n);
+   if(p)link(body,p,n.includes("arm")?20:25);
+  });
+  ["left hand","right hand"].forEach((n,i)=>{
+   const hand=get(n);
+   const arm=get(i===0?"left arm":"right arm");
+   if(hand&&arm)link(arm,hand,15);
+  });
+ }
+
+ parts.forEach(drawPart);
+
+ if(rope){
+  ctx.beginPath();
+  ctx.moveTo(rope.a.x,rope.a.y);
+  ctx.lineTo(rope.b.x,rope.b.y);
+  ctx.strokeStyle="#ff72d2";
+  ctx.lineWidth=4;
+  ctx.stroke();
+ }
+}
+
+function physics(){
+ const elasticity=Number(document.getElementById("elastic").value)/100;
+ const gravity=.35;
+
+ parts.forEach(p=>{
+  if(p===dragging)return;
+  p.vy+=gravity;
+  p.x+=p.vx;
+  p.y+=p.vy;
+  p.vx*=.985;
+  p.vy*=.985;
+
+  if(p.y+p.r>H-8){
+   p.y=H-p.r-8;
+   p.vy*=-elasticity;
+   p.vx*=.92;
+  }
+  if(p.x<p.r){p.x=p.r;p.vx*=-elasticity}
+  if(p.x>W-p.r){p.x=W-p.r;p.vx*=-elasticity}
+ });
+
+ // Keep body parts loosely connected
+ const body=parts.find(p=>p.name==="body");
+ if(body){
+  parts.forEach(p=>{
+   if(p===body||p===dragging)return;
+   const dx=p.x-p.ox;
+   const dy=p.y-p.oy;
+   const distance=Math.hypot(dx,dy);
+   const max=Number(document.getElementById("stretch").value)*65;
+   if(distance>max){
+    const excess=distance-max;
+    p.x-=dx/distance*excess*.08;
+    p.y-=dy/distance*excess*.08;
+   }
+  });
+ }
+}
+
+function loop(){
+ physics();
+ draw();
+ requestAnimationFrame(loop);
+}
+loop();
+
+function pointerPos(e){
+ const r=canvas.getBoundingClientRect();
+ return {x:e.clientX-r.left,y:e.clientY-r.top};
+}
+
+canvas.addEventListener("pointerdown",e=>{
+ const pos=pointerPos(e);
+ if(stringMode){
+  if(!rope)rope={a:pos,b:pos};
+  else{rope.b=pos;sound(500)}
+  return;
+ }
+
+ let closest=null;
+ let best=Infinity;
+ parts.forEach(p=>{
+  const d=Math.hypot(p.x-pos.x,p.y-pos.y);
+  if(d<p.r+15&&d<best){closest=p;best=d}
+ });
+ if(closest){
+  dragging=closest;
+  last=pos;
+  canvas.setPointerCapture(e.pointerId);
+  if(punchMode){
+   closest.vx=(pos.x-closest.x)*.35;
+   closest.vy=(pos.y-closest.y)*.35;
+   sound(110);
+  }
+ }
+});
+
+canvas.addEventListener("pointermove",e=>{
+ if(!dragging)return;
+ const pos=pointerPos(e);
+ dragging.vx=(pos.x-last.x)*.7;
+ dragging.vy=(pos.y-last.y)*.7;
+ dragging.x=pos.x;
+ dragging.y=pos.y;
+ last=pos;
+});
+
+function release(){
+ if(dragging)sound(220);
+ dragging=null;
+}
+canvas.addEventListener("pointerup",release);
+canvas.addEventListener("pointercancel",release);
+
+document.getElementById("punch").onclick=()=>{
+ punchMode=!punchMode;
+ document.getElementById("punch").classList.toggle("active",punchMode);
+};
+document.getElementById("string").onclick=()=>{
+ stringMode=!stringMode;
+ if(!stringMode)rope=null;
+ document.getElementById("string").classList.toggle("active",stringMode);
+};
+document.getElementById("reset").onclick=()=>{
+ reset();
+ sound(350);
+};
+</script>
+</body>
+</html>
